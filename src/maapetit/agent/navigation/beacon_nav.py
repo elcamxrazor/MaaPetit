@@ -33,6 +33,7 @@ from maapetit.agent.game_view import (
 )
 from maapetit.agent.vision import anisotropic_scale
 from maapetit.agent.img_types import Frame, MaskBool
+from maapetit.agent import mouse_mode
 from maapetit.agent.jump_vision import has_jump_prompt as _has_jump_prompt
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 # MAP_* layout constants are defined in map_session; re-exported for existing callers.
@@ -466,8 +467,6 @@ def start_map_tracking(
     aliases: tuple[str, ...] = (),
 ) -> bool:
     """Select a map target in absolute mode, then leave relative after closing the map."""
-    from maapetit.agent import mouse_mode
-
     with mouse_mode.absolute_for_map(runtime):
         return _start_map_tracking_impl(
             runtime,
@@ -536,8 +535,6 @@ def cancel_map_tracking(
     aliases: tuple[str, ...] = (),
 ) -> bool:
     """Cancel a map beacon in absolute mode, then leave relative after closing the map."""
-    from maapetit.agent import mouse_mode
-
     with mouse_mode.absolute_for_map(runtime):
         return _cancel_map_tracking_impl(
             runtime,
@@ -1385,8 +1382,6 @@ class BeaconNavigator:
 
 def travel_to_bazaar(runtime: Runtime, *, timeout_s: float = 70.0) -> bool:
     """Navigate to 艾莎莎尼 via Map beacon tracking, talk to her, and teleport to 星空街市."""
-    from maapetit.agent import mouse_mode
-
     frame = runtime.capture()
     if is_in_bazaar(runtime, frame):
         runtime.log("当前已在星空街市，无需重复传送。")

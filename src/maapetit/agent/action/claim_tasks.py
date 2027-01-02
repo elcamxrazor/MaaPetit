@@ -20,6 +20,7 @@ import numpy as np
 from maa.custom_action import CustomAction
 
 from maapetit.agent import video_annotations
+from maapetit.agent import mouse_mode
 from maapetit.agent.fishing_stats import detect_account_key
 from maapetit.agent.img_types import Frame
 from maapetit.agent.redeem_codes import (
@@ -563,7 +564,6 @@ class ClaimBazaarDailyAction(CustomAction):
     """Claim completed 每日交游 rewards inside 星空街市 -> 街市导览."""
 
     def run(self, context, argv):
-        from maapetit.agent import mouse_mode
         runtime = Runtime(context, allow_background=True)
         runtime.log("开始执行【星空街市 · 每日交游领奖】……")
 

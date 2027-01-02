@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.daily.catalog import KNOWN_RESIDENT_NAMES, resident_name_candidates
+from maapetit.agent import mouse_mode
 from maapetit.agent.game_view import click_natural, horizontal_scale_of
 from maapetit.agent.navigation import map_session as maps
 from maapetit.agent.task_control import TaskStopped
@@ -87,8 +88,6 @@ def _scan_neighbors_impl(runtime, ledger=None, *, verified=None):
 
 
 def _scan_neighbors(runtime, ledger=None, *, verified=None):
-    from maapetit.agent import mouse_mode
-
     with mouse_mode.absolute_for_map(runtime):
         return _scan_neighbors_impl(runtime, ledger, verified=verified)
 

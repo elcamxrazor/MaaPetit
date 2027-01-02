@@ -46,8 +46,6 @@ class ActivityResult:
 
 
 def _track_neighbor(runtime, config, ledger, tasks=()):
-    from maapetit.agent import mouse_mode
-
     with mouse_mode.absolute_for_map(runtime):
         return track_neighbor(runtime, config, ledger, handbook_image, tasks)
 

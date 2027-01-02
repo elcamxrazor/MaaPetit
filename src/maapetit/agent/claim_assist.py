@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from maapetit.agent.account_state import account_state_lock, load_account_state, save_account_state
+from maapetit.agent import mouse_mode
 from maapetit.agent.daily.clock import (
     DAILY_RESET_HOUR,
     MAX_RETAINED_DAYS,
@@ -2821,8 +2822,6 @@ def _absolute_mouse_for_claim(runtime: Any):
     Only a Moonlight client is touched; anything else (tests, other streaming apps)
     is left exactly as it is, and a mode problem never breaks the claim itself.
     """
-    from maapetit.agent import mouse_mode
-
     with mouse_mode.absolute_for_map(runtime) as switch:
         yield switch
 

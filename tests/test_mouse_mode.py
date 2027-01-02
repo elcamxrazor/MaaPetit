@@ -81,6 +81,15 @@ class _Runtime:
         self.logs.append(text)
 
 
+@pytest.fixture(autouse=True)
+def _manual_moonlight_selection(monkeypatch):
+    monkeypatch.setattr(
+        mouse_mode,
+        "selected_window",
+        lambda: {"windowName": "PetitPlanet - Moonlight", "className": "SDL_app"},
+    )
+
+
 def test_classify_clip_matches_verified_vplus_shapes():
     assert classify_clip((321, 160, 1601, 880)) == ABSOLUTE  # 1280x720 absolute clip
     assert classify_clip((961, 520, 962, 521)) == RELATIVE  # 1x1 relative lock
@@ -127,7 +136,6 @@ ABSOLUTE_ACTION_NAMES = {
     "maapetit.click_recognized",
     "maapetit.craft_queue",
     "maapetit.daily_module",
-    "maapetit.exploration",
     "maapetit.flower_placement",
     "maapetit.footprint_scan",
     "maapetit.glen_auto_select_daily_fish",
@@ -157,6 +165,7 @@ SKIP_ACTION_NAMES = {
     "PressConfiguredKeyAction",
     "maapetit.close_game",
     "maapetit.custom_movement",
+    "maapetit.exploration",
     "maapetit.feature_settings",
     "maapetit.game_key",
     "maapetit.music_play",
@@ -178,8 +187,8 @@ def test_action_mode_classification_covers_every_registered_action():
     assert registered == all_actions
     assert len(all_actions) == 54
     assert len(CAMERA_ACTIONS) == 14
-    assert len(ABSOLUTE_ACTION_NAMES) == 31
-    assert len(SKIP_ACTION_NAMES) == 9
+    assert len(ABSOLUTE_ACTION_NAMES) == 30
+    assert len(SKIP_ACTION_NAMES) == 10
 
     assert mouse_mode.ABSOLUTE_ACTIONS == ABSOLUTE_ACTION_NAMES
     assert mouse_mode._SKIP_ACTIONS == SKIP_ACTION_NAMES
@@ -737,23 +746,6 @@ def test_stopped_runtime_is_not_switched():
     assert result.skipped and adapter.user32.toggles == 0
 
 
-def test_hold_mode_restores_relative():
-    adapter = _Adapter((961, 520, 962, 521))
-    rt = _Runtime(adapter)
-    original_send = mouse_mode._send_toggle
-
-    def fake_toggle(user32):
-        adapter.clip = (321, 160, 1601, 880) if adapter.clip[2] - adapter.clip[0] <= 1 else (961, 520, 962, 521)
-
-    mouse_mode._send_toggle = fake_toggle
-    try:
-        with mouse_mode.hold_mode(rt, ABSOLUTE):
-            assert adapter.clip == (321, 160, 1601, 880)
-    finally:
-        mouse_mode._send_toggle = original_send
-    assert adapter.clip == (961, 520, 962, 521)
-
-
 def test_mode_switch_dataclass_defaults():
     s = ModeSwitch(ok=True)
     assert not s.changed and not s.skipped and s.detail == ""
@@ -796,6 +788,76 @@ def test_nested_action_scope_does_not_restore_early(monkeypatch):
         mouse_mode._ACTION_SCOPE.set(())
 
 
+def test_no_manual_selection_skips_mouse_mode_layer(monkeypatch):
+    adapter = _Adapter((961, 520, 962, 521))
+    adapter.foreground_ok = False
+    rt = _Runtime(adapter)
+    monkeypatch.setattr(mouse_mode, "selected_window", lambda: None)
+
+    def fail(*_args, **_kwargs):
+        raise AssertionError("unselected window must not be focused or toggled")
+
+    monkeypatch.setattr(mouse_mode, "_ensure_foreground", fail)
+    monkeypatch.setattr(mouse_mode, "_send_toggle", fail)
+    assert mouse_mode.is_moonlight(adapter) is False
+    result = ensure_mode(rt, ABSOLUTE)
+    assert result.ok and result.skipped
+    assert rt.logs == [] and adapter.user32.toggles == 0
+
+
+def test_send_toggle_releases_modifiers_when_sleep_fails(monkeypatch):
+    calls = []
+
+    class _User32:
+        def keybd_event(self, vk, scan, flags, extra):
+            calls.append((vk, flags))
+
+    sleep_calls = []
+
+    def failing_sleep(_seconds):
+        sleep_calls.append(1)
+        if len(sleep_calls) >= 2:
+            raise RuntimeError("sleep interrupted")
+
+    monkeypatch.setattr(mouse_mode.time, "sleep", failing_sleep)
+    with pytest.raises(RuntimeError):
+        mouse_mode._send_toggle(_User32())
+    # Ctrl, Alt, Shift and M went down before the failing sleep; all must be released in reverse.
+    assert calls == [
+        (mouse_mode._VK_CONTROL, 0),
+        (mouse_mode._VK_MENU, 0),
+        (mouse_mode._VK_SHIFT, 0),
+        (mouse_mode._VK_M, 0),
+        (mouse_mode._VK_M, mouse_mode._KEYEVENTF_KEYUP),
+        (mouse_mode._VK_SHIFT, mouse_mode._KEYEVENTF_KEYUP),
+        (mouse_mode._VK_MENU, mouse_mode._KEYEVENTF_KEYUP),
+        (mouse_mode._VK_CONTROL, mouse_mode._KEYEVENTF_KEYUP),
+    ]
+
+
+def test_begin_action_mode_re_raises_task_stopped_and_pops_scope(monkeypatch):
+    adapter = _Adapter((961, 520, 962, 521))
+    _patch_runtime_adapter(monkeypatch, adapter)
+
+    def boom(*_args, **_kwargs):
+        raise mouse_mode.TaskStopped("stop")
+
+    monkeypatch.setattr(mouse_mode, "ensure_mode", boom)
+    with pytest.raises(mouse_mode.TaskStopped):
+        mouse_mode.begin_action_mode(object(), "maapetit.shop_bulk_buy")
+    assert mouse_mode._ACTION_SCOPE.get() == ()
+
+
+def test_absolute_for_map_re_raises_task_stopped(monkeypatch):
+    def boom(*_args, **_kwargs):
+        raise mouse_mode.TaskStopped("stop")
+
+    monkeypatch.setattr(mouse_mode, "ensure_mode", boom)
+    with pytest.raises(mouse_mode.TaskStopped):
+        with mouse_mode.absolute_for_map(object()):
+            pass
+
+
 def test_skipped_helper_action_is_left_alone_even_when_nested(monkeypatch):
     adapter = _Adapter((321, 160, 1601, 880))
     rt = _patch_runtime_adapter(monkeypatch, adapter)
@@ -807,6 +869,31 @@ def test_skipped_helper_action_is_left_alone_even_when_nested(monkeypatch):
         assert adapter.clip == (321, 160, 1601, 880)
         mouse_mode.end_action_mode(object())
         assert adapter.clip == (321, 160, 1601, 880)
+    finally:
+        mouse_mode._ACTION_SCOPE.set(())
+
+
+def test_resident_assist_exploration_never_switches_mode(monkeypatch):
+    """Resident assist keeps the player's current mouse mode, including nested helpers."""
+    adapter = _Adapter((961, 520, 962, 521))
+    _patch_runtime_adapter(monkeypatch, adapter)
+    calls = []
+    monkeypatch.setattr(
+        mouse_mode, "ensure_mode",
+        lambda *_a, **_k: calls.append("ensure") or mouse_mode.ModeSwitch(ok=True),
+    )
+    monkeypatch.setattr(
+        mouse_mode, "leave_relative",
+        lambda *_a, **_k: calls.append("leave") or mouse_mode.ModeSwitch(ok=True),
+    )
+    try:
+        assert mouse_mode.begin_action_mode(object(), "maapetit.exploration") is None
+        mouse_mode.begin_action_mode(object(), "maapetit.shop_bulk_buy")
+        mouse_mode.end_action_mode(object())
+        mouse_mode.end_action_mode(object())
+        assert calls == []
+        assert adapter.clip == (961, 520, 962, 521)
+        assert adapter.user32.toggles == 0
     finally:
         mouse_mode._ACTION_SCOPE.set(())
 

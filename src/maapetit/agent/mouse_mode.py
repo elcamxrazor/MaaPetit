@@ -22,8 +22,12 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 import ctypes
+from ctypes import wintypes
 import time
 from typing import Any
+
+from maapetit.agent.selected_window import selected_window
+from maapetit.agent.task_control import TaskStopped
 
 ABSOLUTE = "absolute"
 RELATIVE = "relative"
@@ -52,7 +56,7 @@ class ModeSwitch:
     """Outcome of one mouse-mode change.
 
     ``changed`` says this call toggled the mode; ``before`` is the mode that was
-    detected first and the one ``restore_mode`` turns back to. ``skipped`` means the
+    detected first. ``skipped`` means the
     connected window is not Moonlight or its mode cannot be observed here, so this
     build leaves the mode alone (the caller may still run)."""
 
@@ -154,6 +158,8 @@ def _window_title_and_class(user32: Any, hwnd: Any) -> tuple[str, str] | None:
 
 def is_moonlight(adapter: Any) -> bool:
     """True only for the Moonlight client window (title keyword or SDL_app class)."""
+    if selected_window() is None:
+        return False
     user32 = getattr(adapter, "user32", None)
     hwnd = getattr(adapter, "hwnd", None)
     if user32 is None or not hwnd:
@@ -170,8 +176,6 @@ def _read_clip_rect(adapter: Any) -> tuple[int, int, int, int] | None:
     if user32 is None or not hasattr(user32, "GetClipCursor"):
         return None
     try:
-        from ctypes import wintypes
-
         rect = wintypes.RECT()
         if not user32.GetClipCursor(ctypes.byref(rect)):
             return None
@@ -303,14 +307,21 @@ def _restore_relative_after_stop(
 
 def _send_toggle(user32: Any) -> None:
     """Moonlight's Ctrl+Alt+Shift+M combo: modifiers down, M tap, modifiers up."""
-    for vk in (_VK_CONTROL, _VK_MENU, _VK_SHIFT):
-        user32.keybd_event(vk, 0, 0, 0)
-    time.sleep(TOGGLE_HOLD_SEC)
-    user32.keybd_event(_VK_M, 0, 0, 0)
-    time.sleep(TOGGLE_HOLD_SEC)
-    user32.keybd_event(_VK_M, 0, _KEYEVENTF_KEYUP, 0)
-    for vk in (_VK_SHIFT, _VK_MENU, _VK_CONTROL):
-        user32.keybd_event(vk, 0, _KEYEVENTF_KEYUP, 0)
+    pressed: list[int] = []
+    try:
+        for vk in (_VK_CONTROL, _VK_MENU, _VK_SHIFT):
+            user32.keybd_event(vk, 0, 0, 0)
+            pressed.append(vk)
+        time.sleep(TOGGLE_HOLD_SEC)
+        user32.keybd_event(_VK_M, 0, 0, 0)
+        pressed.append(_VK_M)
+        time.sleep(TOGGLE_HOLD_SEC)
+    finally:
+        for vk in reversed(pressed):
+            try:
+                user32.keybd_event(vk, 0, _KEYEVENTF_KEYUP, 0)
+            except Exception:
+                pass
 
 
 def _is_foreground(adapter: Any) -> bool:
@@ -383,6 +394,8 @@ def ensure_mode(
     if want not in (ABSOLUTE, RELATIVE):
         raise ValueError(f"unknown mouse mode {want!r}")
     if not allow_stopped and getattr(runtime, "stopped", False):
+        return _SKIPPED
+    if selected_window() is None:
         return _SKIPPED
     adapter = _adapter(runtime)
     if adapter is None or not is_moonlight(adapter):
@@ -462,12 +475,6 @@ def leave_relative(runtime: Any, *, announce: bool = False) -> ModeSwitch:
         return ModeSwitch(ok=False, detail=str(error))
 
 
-def restore_mode(runtime: Any, switch: ModeSwitch | None) -> None:
-    """Retained for callers of the old API: always leave the client in relative mode."""
-    del switch
-    leave_relative(runtime, announce=True)
-
-
 # Actions whose clicks/swipes land by cursor position: they need the absolute pointer.
 # Camera actions and everything else stay relative. Names are the ``@agent_action``
 # names registered by ``registration.agent_action``. Nested helper actions (message
@@ -484,7 +491,6 @@ ABSOLUTE_ACTIONS = frozenset(
         "maapetit.click_recognized",
         "maapetit.craft_queue",
         "maapetit.daily_module",
-        "maapetit.exploration",
         "maapetit.flower_placement",
         "maapetit.footprint_scan",
         "maapetit.glen_auto_select_daily_fish",
@@ -517,6 +523,7 @@ _SKIP_ACTIONS = frozenset(
         "PressConfiguredKeyAction",
         "maapetit.close_game",
         "maapetit.custom_movement",
+        "maapetit.exploration",
         "maapetit.feature_settings",
         "maapetit.game_key",
         "maapetit.music_play",
@@ -573,6 +580,9 @@ def begin_action_mode(context: Any, name: str, session: Any = None) -> ModeSwitc
             return ensure_mode(runtime, RELATIVE, announce=True)
         runtime = _action_runtime(context)
         return ensure_mode(runtime, ABSOLUTE, announce=True)
+    except TaskStopped:
+        _ACTION_SCOPE.set(scope)
+        raise
     except Exception as error:  # a mode problem must never fail the action
         return ModeSwitch(ok=False, detail=str(error))
 
@@ -596,20 +606,12 @@ def end_action_mode(context: Any) -> None:
 
 
 @contextmanager
-def hold_mode(runtime: Any, want: str):
-    """A block during which the window is in ``want`` mode; relative afterwards."""
-    switch = ensure_mode(runtime, want)
-    try:
-        yield switch
-    finally:
-        leave_relative(runtime, announce=False)
-
-
-@contextmanager
 def absolute_for_map(runtime: Any):
     """Hold absolute mode for map UI, then restore relative before 3D navigation."""
     try:
         switch = ensure_mode(runtime, ABSOLUTE, announce=True)
+    except TaskStopped:
+        raise
     except Exception:
         switch = None
     try:
