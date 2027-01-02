@@ -56,9 +56,9 @@ class ModeSwitch:
     """Outcome of one mouse-mode change.
 
     ``changed`` says this call toggled the mode; ``before`` is the mode that was
-    detected first. ``skipped`` means the
-    connected window is not Moonlight or its mode cannot be observed here, so this
-    build leaves the mode alone (the caller may still run)."""
+    detected first. ``skipped`` means the connected window is not Moonlight,
+    no window was selected manually, the task already stopped, or the mode cannot
+    be observed here; this build leaves the mode alone (the caller may still run)."""
 
     ok: bool
     before: str | None = None
@@ -157,7 +157,7 @@ def _window_title_and_class(user32: Any, hwnd: Any) -> tuple[str, str] | None:
 
 
 def is_moonlight(adapter: Any) -> bool:
-    """True only for the Moonlight client window (title keyword or SDL_app class)."""
+    """True only for a manually selected Moonlight window (title keyword or SDL_app class)."""
     if selected_window() is None:
         return False
     user32 = getattr(adapter, "user32", None)
@@ -549,12 +549,13 @@ def _action_runtime(context: Any):
 
 
 def begin_action_mode(context: Any, name: str, session: Any = None) -> ModeSwitch | None:
-    """Put the client in the mode ``name`` needs; never raise, never block the action.
+    """Put the client in the mode ``name`` needs; mode errors must not block the action.
 
-    Nested guarded actions (a task action that runs another custom action through
-    ``run_task``) share the outermost action's mode: they neither switch nor
-    restore it. Inert helper actions push a scope that does nothing, so nested
-    work under a helper keeps the mode the player chose.
+    ``TaskStopped`` is re-raised so the task boundary can stop; any other mode error
+    is swallowed. Nested guarded actions (a task action that runs another custom
+    action through ``run_task``) share the outermost action's mode: they neither
+    switch nor restore it. Inert helper actions push a scope that does nothing, so
+    nested work under a helper keeps the mode the player chose.
     """
     scope = _ACTION_SCOPE.get()
     if scope:
